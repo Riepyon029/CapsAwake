@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 
 enum Product {
-    static let version = "1.0.2"
+    static let version = "1.0.3"
     static let protocolVersion = 1
     static let label = "local.capsawake.helper"
     static let socketPath = "/var/run/local.capsawake.sock"

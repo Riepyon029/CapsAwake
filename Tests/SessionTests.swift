@@ -138,6 +138,61 @@ enum Tests {
                 expect(continuousSeconds() - began < 5, "silent client cannot block watchdog")
             }
         }
+        do {
+            var pair: [Int32] = [0, 0]
+            expect(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0, "disconnect socketpair")
+            defer { close(pair[0]) }
+            setSocketTimeout(pair[0])
+            close(pair[1])
+            do {
+                try writePacket(start(), to: pair[0])
+                expect(false, "closed peer must fail")
+            } catch {
+                expect(true, "disconnected peer throws instead of killing helper with SIGPIPE")
+            }
+        }
+        do {
+            let path = "/tmp/capsawake-test-" + UUID().uuidString
+            let listener = socket(AF_UNIX, SOCK_STREAM, 0)
+            expect(listener >= 0, "disconnect listener")
+            defer { close(listener); unlink(path) }
+            setSocketTimeout(listener)
+            var address = try unixAddress(path)
+            let bound = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    bind(listener, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            expect(bound == 0 && listen(listener, 1) == 0, "listen before abrupt close")
+            let client = socket(AF_UNIX, SOCK_STREAM, 0)
+            expect(client >= 0, "disconnect client")
+            let connected = withUnsafePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    connect(client, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
+                }
+            }
+            expect(connected == 0, "connect before abrupt close")
+            try writePacket(start(), to: client)
+            var reset = linger(l_onoff: 1, l_linger: 0)
+            _ = setsockopt(client, SOL_SOCKET, SO_LINGER, &reset, socklen_t(MemoryLayout.size(ofValue: reset)))
+            close(client)
+            let accepted = accept(listener, nil, nil)
+            expect(accepted >= 0, "accept an already closed peer")
+            defer { close(accepted) }
+            setSocketTimeout(accepted)
+            var noSignal: Int32 = 0
+            var size = socklen_t(MemoryLayout.size(ofValue: noSignal))
+            expect(getsockopt(accepted, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, &size) == 0 && noSignal == 1,
+                   "accepted socket inherits SIGPIPE protection")
+            let request = try readPacket(HelperRequest.self, from: accepted)
+            expect(request.action == "start", "request survives early client close")
+            do {
+                try writePacket(request, to: accepted)
+                expect(false, "reply to already closed peer must fail")
+            } catch {
+                expect(true, "early disconnect cannot terminate helper")
+            }
+        }
         print("PASS: \(checks) checks, all 8 timers, watchdog, recovery, original-state preservation, validation and socket framing")
     }
 }

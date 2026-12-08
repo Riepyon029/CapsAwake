@@ -1,4 +1,4 @@
-Caps Awake 1.0.2
+Caps Awake 1.0.3
 
 日本語の使い方とビルド手順: README.md
 アプリ内ヘルプ: Resources/Help.html

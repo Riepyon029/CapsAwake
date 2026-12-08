@@ -146,6 +146,9 @@ func serve(uid: uid_t) throws {
     signal(SIGINT) { _ in shouldExit = true }
     let listener = socket(AF_UNIX, SOCK_STREAM, 0)
     guard listener >= 0 else { throw CapsError.message("ソケットを作成できません。") }
+    // Accepted sockets inherit SO_NOSIGPIPE. Setting it only after accept is
+    // too late when the peer has already closed: Darwin then returns EINVAL.
+    setSocketTimeout(listener)
     defer { close(listener); removeSocket(); try? controller.stop(reason: "補助機能を終了しました。") }
     removeSocket()
     var address = try unixAddress(Product.socketPath)

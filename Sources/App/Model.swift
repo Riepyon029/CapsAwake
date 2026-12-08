@@ -70,15 +70,20 @@ final class AwakeModel: ObservableObject {
     private var remainingAtReply = 0
     private var lastPoll = 0.0
     private var activity: NSObjectProtocol?
+    private let callHelper: (HelperRequest) throws -> HelperResponse
+    private let monitorInputs: Bool
 
-    init(preview: Bool = false) {
+    init(preview: Bool = false, monitorInputs: Bool = true,
+         callHelper: @escaping (HelperRequest) throws -> HelperResponse = helperCall) {
         self.preview = preview
-        listener.onPress = { [weak self] in self?.toggle() }
+        self.monitorInputs = monitorInputs
+        self.callHelper = callHelper
+        listener.onPress = { [weak self] in self?.toggle(allowSetup: false) }
         if preview {
             ready = true; capsReady = true
             message = "時間を選んで、Caps Lockでスタート。"
         } else {
-            capsReady = listener.start()
+            capsReady = monitorInputs && listener.start()
             poll()
         }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.tick() }
@@ -91,6 +96,7 @@ final class AwakeModel: ObservableObject {
         return h > 0 ? String(format: "%02d:%02d:%02d", h, m, s) : String(format: "%02d:%02d", m, s)
     }
     var progress: Double { active && duration > 0 ? max(0, min(1, Double(remaining) / Double(duration))) : 1 }
+    var needsSetup: Bool { !ready && !FileManager.default.fileExists(atPath: Product.helperPath) }
 
     func select(_ minutes: Int) {
         guard !active, !busy, Product.durations.contains(minutes) else { return }
@@ -103,7 +109,7 @@ final class AwakeModel: ObservableObject {
         if active { remaining = max(0, remainingAtReply - Int(continuousSeconds() - lastRemainingAt)) }
         if !preview && continuousSeconds() - lastPoll >= 3 {
             poll()
-            if !capsReady { capsReady = listener.start() }
+            if monitorInputs && !capsReady { capsReady = listener.start() }
         }
         onChange?()
     }
@@ -134,9 +140,9 @@ final class AwakeModel: ObservableObject {
         queue.async { [weak self] in
             guard let self else { return }
             let result = Result { () -> HelperResponse in
-                let status = try helperCall(HelperRequest(action: "status"))
+                let status = try self.callHelper(HelperRequest(action: "status"))
                 if status.active && status.ownerToken == self.token {
-                    return try helperCall(HelperRequest(action: "heartbeat", token: self.token))
+                    return try self.callHelper(HelperRequest(action: "heartbeat", token: self.token))
                 }
                 return status
             }
@@ -155,9 +161,11 @@ final class AwakeModel: ObservableObject {
         }
     }
 
-    func toggle() {
+    func toggle(allowSetup: Bool = true) {
         guard !busy else { return }
-        if !ready { setup(); return }
+        // A failed status check is not evidence that installation is required.
+        // Global key presses must never open a blocking authorization dialog.
+        if !preview && allowSetup && needsSetup { setup(); return }
         error = nil
         if preview {
             active.toggle(); duration = selectedMinutes * 60; remaining = duration
@@ -166,11 +174,18 @@ final class AwakeModel: ObservableObject {
             onChange?(); return
         }
         busy = true
-        let request = active ? HelperRequest(action: "stop") : HelperRequest(action: "start", seconds: selectedMinutes * 60, token: token)
+        let seconds = selectedMinutes * 60
         queue.async { [weak self] in
-            let result = Result { try helperCall(request) }
+            guard let self else { return }
+            let result = Result {
+                // Re-read status after a disconnect or helper restart before deciding
+                // whether this key press should start or stop the session.
+                let status = try self.callHelper(HelperRequest(action: "status"))
+                let request = status.active ? HelperRequest(action: "stop")
+                    : HelperRequest(action: "start", seconds: seconds, token: self.token)
+                return try self.callHelper(request)
+            }
             DispatchQueue.main.async {
-                guard let self else { return }
                 self.busy = false
                 switch result {
                 case .success(let reply): self.apply(reply)
@@ -182,12 +197,16 @@ final class AwakeModel: ObservableObject {
 
     func setup() {
         guard !busy else { return }
+        busy = true
+        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "ふたを閉じても使えるようにする"
         alert.informativeText = "スリープ設定を扱う補助機能をインストールします。次の画面でMacの管理者パスワードまたはTouch IDによる認証が必要です。タイマー終了・停止・アプリ終了時に元の設定へ戻します。\n\n設定後、「スタート」で開始します。"
         alert.addButton(withTitle: "セットアップ")
         alert.addButton(withTitle: "キャンセル")
-        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let response = alert.runModal()
+        busy = false
+        guard response == .alertFirstButtonReturn else { return }
         installHelper(action: "install \(getuid())")
     }
 
@@ -230,11 +249,15 @@ final class AwakeModel: ObservableObject {
 
     func uninstallHelper() {
         guard !busy else { return }
+        busy = true
+        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = "補助機能をアンインストール"
         alert.informativeText = "実行中のスリープ防止を解除して、電源設定を復元し、補助機能を削除します。Macの管理者認証が必要です。"
         alert.addButton(withTitle: "削除する"); alert.addButton(withTitle: "キャンセル")
-        if alert.runModal() == .alertFirstButtonReturn { installHelper(action: "uninstall") }
+        let response = alert.runModal()
+        busy = false
+        if response == .alertFirstButtonReturn { installHelper(action: "uninstall") }
     }
 
     func enableCaps() {
@@ -248,7 +271,7 @@ final class AwakeModel: ObservableObject {
 
     func shutdown() {
         timer?.invalidate(); listener.stop()
-        if !preview { _ = try? helperCall(HelperRequest(action: "stop")) }
+        if !preview { _ = try? callHelper(HelperRequest(action: "stop")) }
         if let activity { ProcessInfo.processInfo.endActivity(activity); self.activity = nil }
     }
 }

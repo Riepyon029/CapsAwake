@@ -77,8 +77,8 @@ struct ContentView: View {
             Button { model.toggle() } label: {
                 HStack(spacing: 9) {
                     if model.busy { ProgressView().controlSize(.small).tint(ink) }
-                    else { Image(systemName: model.active ? "stop.fill" : model.ready ? "capslock" : "lock.open").font(.system(size: 15, weight: .semibold)) }
-                    Text(model.busy ? "設定中…" : model.active ? "スリープ防止を停止" : model.ready ? "スタート" : "初回セットアップ")
+                    else { Image(systemName: model.active ? "stop.fill" : model.needsSetup ? "lock.open" : "capslock").font(.system(size: 15, weight: .semibold)) }
+                    Text(model.busy ? "処理中…" : model.active ? "スリープ防止を停止" : model.ready ? "スタート" : model.needsSetup ? "初回セットアップ" : "再接続してスタート")
                         .font(.system(size: 14, weight: .semibold))
                     if model.ready && !model.active && !model.busy {
                         Text("⇪ CAPS").font(.system(size: 10, weight: .semibold, design: .monospaced))
